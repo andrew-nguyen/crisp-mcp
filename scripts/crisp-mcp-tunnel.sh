@@ -14,6 +14,7 @@ cd "${REPO_ROOT}"
 : "${CRISP_MCP_CONFIG:=.cloudflared/${CRISP_MCP_TUNNEL_NAME}.yml}"
 : "${CRISP_MCP_OVERWRITE_DNS:=false}"
 : "${CRISP_MCP_SKIP_SERVER:=false}"
+: "${CRISP_MCP_ALLOW_UNSAFE_BIND:=false}"
 : "${CRISP_MCP_ORIGINCERT:=${TUNNEL_ORIGIN_CERT:-${HOME}/.cloudflared/cert-neatlyhealth-app.pem}}"
 : "${CRISP_MCP_ZONE_NAME:=neatlyhealth.app}"
 : "${CRISP_MCP_ZONE_ID:=}"
@@ -50,6 +51,12 @@ Environment:
   CRISP_MCP_PORT             Default: 8300
   CRISP_MCP_PATH             Default: /mcp
   CRISP_MCP_TRANSPORT        Default: streamable-http
+  CRISP_MCP_AUTH_MODE        Required for server/run: shared-bearer
+  CRISP_MCP_BEARER_TOKEN     Required for server/run; never printed.
+  CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP
+                              Must stay false for tunnel usage.
+  CRISP_MCP_ALLOW_UNSAFE_BIND
+                              Optional unsafe standalone server override only.
   CRISP_MCP_ORIGIN_SERVICE   Default: http://\${CRISP_MCP_BIND}:\${CRISP_MCP_PORT}
   CRISP_MCP_CONFIG           Default: .cloudflared/\${CRISP_MCP_TUNNEL_NAME}.yml
   CRISP_MCP_OVERWRITE_DNS    Default: false
@@ -104,6 +111,56 @@ is_true() {
   esac
 }
 
+is_loopback_bind() {
+  case "${1}" in
+  127.0.0.1 | localhost | ::1) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+local_mcp_auth_configured() {
+  [[ "${CRISP_MCP_AUTH_MODE:-}" == "shared-bearer" ]] && [[ -n "${CRISP_MCP_BEARER_TOKEN:-}" ]]
+}
+
+local_mcp_auth_status() {
+  if local_mcp_auth_configured; then
+    printf 'configured (shared-bearer)\n'
+  else
+    printf 'not configured\n'
+  fi
+}
+
+run_preflight_status() {
+  if ! local_mcp_auth_configured; then
+    printf 'blocked (set CRISP_MCP_AUTH_MODE=shared-bearer and CRISP_MCP_BEARER_TOKEN)\n'
+  elif is_true "${CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP:-false}"; then
+    printf 'blocked (CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP must be false for tunnel usage)\n'
+  elif ! is_loopback_bind "${CRISP_MCP_BIND}"; then
+    printf 'blocked (CRISP_MCP_BIND must stay loopback for tunnel usage)\n'
+  else
+    printf 'ready\n'
+  fi
+}
+
+require_local_mcp_auth() {
+  [[ "${CRISP_MCP_AUTH_MODE:-}" == "shared-bearer" ]] || die "CRISP_MCP_AUTH_MODE=shared-bearer is required for HTTP MCP server startup"
+  [[ -n "${CRISP_MCP_BEARER_TOKEN:-}" ]] || die "CRISP_MCP_BEARER_TOKEN is required for HTTP MCP server startup"
+  ! is_true "${CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP:-false}" || die "CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP must be false for tunnel usage"
+}
+
+validate_standalone_server_policy() {
+  require_local_mcp_auth
+
+  if ! is_loopback_bind "${CRISP_MCP_BIND}" && ! is_true "${CRISP_MCP_ALLOW_UNSAFE_BIND}"; then
+    die "CRISP_MCP_BIND must be loopback by default. Set CRISP_MCP_ALLOW_UNSAFE_BIND=true only for non-tunneled local experiments."
+  fi
+}
+
+validate_tunnel_server_policy() {
+  require_local_mcp_auth
+  is_loopback_bind "${CRISP_MCP_BIND}" || die "CRISP_MCP_BIND must stay loopback for tunnel usage"
+}
+
 parse_options() {
   while (($# > 0)); do
     case "$1" in
@@ -154,7 +211,7 @@ CONFIG
 
 print_server_command() {
   cat <<COMMAND
-uv run fastmcp run src/crisp_mcp/server.py \\
+uv run python -m crisp_mcp \\
   --transport ${CRISP_MCP_TRANSPORT} \\
   --host ${CRISP_MCP_BIND} \\
   --port ${CRISP_MCP_PORT} \\
@@ -201,6 +258,8 @@ Origin cert: ${CRISP_MCP_ORIGINCERT}
 Expected zone: ${CRISP_MCP_ZONE_NAME}
 Skip server: ${SKIP_SERVER}
 Overwrite DNS: ${CRISP_MCP_OVERWRITE_DNS}
+Local MCP auth: $(local_mcp_auth_status)
+Run preflight: $(run_preflight_status)
 
 Preflight commands:
   cloudflared: $(command -v cloudflared)
@@ -506,8 +565,9 @@ require_tunnel_config() {
 
 run_fastmcp_server_foreground() {
   require_command uv
+  validate_standalone_server_policy
 
-  exec uv run fastmcp run src/crisp_mcp/server.py \
+  exec uv run python -m crisp_mcp \
     --transport "${CRISP_MCP_TRANSPORT}" \
     --host "${CRISP_MCP_BIND}" \
     --port "${CRISP_MCP_PORT}" \
@@ -515,8 +575,9 @@ run_fastmcp_server_foreground() {
 }
 
 start_fastmcp_server_background() {
+  validate_tunnel_server_policy
   printf 'Starting FastMCP server on %s.\n' "$(server_url)" >&2
-  uv run fastmcp run src/crisp_mcp/server.py \
+  uv run python -m crisp_mcp \
     --transport "${CRISP_MCP_TRANSPORT}" \
     --host "${CRISP_MCP_BIND}" \
     --port "${CRISP_MCP_PORT}" \
@@ -597,6 +658,7 @@ run_tunnel_with_server_orchestration() {
 
   preflight_commands
   validate_origin_service
+  validate_tunnel_server_policy
   require_tunnel_config
   warn_origin_override_with_default_server
 

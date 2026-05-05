@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
 
-from crisp_mcp.config import SUPPORTED_ENVIRONMENTS, load_config
+from crisp_mcp.config import (
+    SUPPORTED_ENVIRONMENTS,
+    load_config,
+    validate_http_auth_policy,
+)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -31,13 +36,45 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="load .env.<env> before starting the server",
     )
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="host address for HTTP transports",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="port for HTTP transports",
+    )
+    parser.add_argument(
+        "--path",
+        default=None,
+        help="endpoint path for HTTP transports",
+    )
 
     args = parser.parse_args(argv)
     if args.version:
         print(f"crisp-mcp {_package_version()}")
         return 0
 
-    create_server(load_config(env_name=args.env)).run(transport=args.transport)
+    try:
+        config = load_config(env_name=args.env)
+        validate_http_auth_policy(config, args.transport)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"{parser.prog}: error: {exc}", file=sys.stderr)
+        return 2
+
+    transport_kwargs = {
+        key: value
+        for key, value in {
+            "host": args.host,
+            "port": args.port,
+            "path": args.path,
+        }.items()
+        if value is not None
+    }
+    create_server(config).run(transport=args.transport, **transport_kwargs)
     return 0
 
 

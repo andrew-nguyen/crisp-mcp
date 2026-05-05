@@ -177,6 +177,16 @@ def setup_env(
     return env
 
 
+def local_auth_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {
+        "CRISP_MCP_AUTH_MODE": "shared-bearer",
+        "CRISP_MCP_BEARER_TOKEN": "test-token",
+    }
+    if extra is not None:
+        env.update(extra)
+    return env
+
+
 def test_help_documents_defaults_and_options():
     result = run_script("help")
 
@@ -186,6 +196,7 @@ def test_help_documents_defaults_and_options():
     assert "--origin-service URL" in result.stdout
     assert "--skip-server" in result.stdout
     assert "CRISP_MCP_TRANSPORT" in result.stdout
+    assert "CRISP_MCP_AUTH_MODE" in result.stdout
     assert result.stderr == ""
 
 
@@ -206,6 +217,8 @@ def test_dry_run_renders_default_config_and_commands(tmp_path):
     assert "Config path: .cloudflared/crisp-mcp-dev.yml" in result.stdout
     assert f"Origin cert: {home}/.cloudflared/cert-neatlyhealth-app.pem" in result.stdout
     assert "Expected zone: neatlyhealth.app" in result.stdout
+    assert "Local MCP auth: not configured" in result.stdout
+    assert "Run preflight: blocked" in result.stdout
     assert (
         f"cloudflared tunnel --origincert {home}/.cloudflared/cert-neatlyhealth-app.pem "
         "list --name crisp-mcp-dev --output json"
@@ -216,6 +229,19 @@ def test_dry_run_renders_default_config_and_commands(tmp_path):
     assert "service: http://127.0.0.1:8300" in result.stdout
     assert "No Cloudflare commands were executed." in result.stdout
     assert result.stderr == ""
+
+
+def test_dry_run_reports_auth_ready_without_printing_token(tmp_path):
+    result = run_script(
+        "dry-run",
+        env=local_auth_env({"PATH": fake_path(tmp_path)}),
+    )
+
+    assert result.returncode == 0
+    assert "Local MCP auth: configured (shared-bearer)" in result.stdout
+    assert "Run preflight: ready" in result.stdout
+    assert "test-token" not in result.stdout
+    assert "test-token" not in result.stderr
 
 
 def test_dry_run_accepts_origin_cert_override(tmp_path):
@@ -496,13 +522,120 @@ def test_setup_stops_before_cloudflare_when_origin_cert_zone_id_mismatches(tmp_p
 def test_server_runs_fastmcp_streamable_http_with_defaults(tmp_path):
     path, log_file = fake_runtime_path(tmp_path)
 
-    result = run_script("server", env={"PATH": path})
+    result = run_script("server", env=local_auth_env({"PATH": path}))
 
     assert result.returncode == 0, result.stderr
     assert (
-        "uv run fastmcp run src/crisp_mcp/server.py "
+        "uv run python -m crisp_mcp "
         "--transport streamable-http --host 127.0.0.1 --port 8300 --path /mcp"
     ) in log_file.read_text()
+
+
+def test_server_requires_local_bearer_auth(tmp_path):
+    path, _log_file = fake_runtime_path(tmp_path)
+
+    result = run_script("server", env={"PATH": path})
+
+    assert result.returncode == 1
+    assert "CRISP_MCP_AUTH_MODE=shared-bearer" in result.stderr
+
+
+def test_server_rejects_unsafe_bind_without_override(tmp_path):
+    path, _log_file = fake_runtime_path(tmp_path)
+
+    result = run_script(
+        "server",
+        env=local_auth_env(
+            {
+                "PATH": path,
+                "CRISP_MCP_BIND": "0.0.0.0",
+            }
+        ),
+    )
+
+    assert result.returncode == 1
+    assert "CRISP_MCP_BIND must be loopback" in result.stderr
+
+
+def test_server_allows_unsafe_bind_with_standalone_override(tmp_path):
+    path, log_file = fake_runtime_path(tmp_path)
+
+    result = run_script(
+        "server",
+        env=local_auth_env(
+            {
+                "PATH": path,
+                "CRISP_MCP_BIND": "0.0.0.0",
+                "CRISP_MCP_ALLOW_UNSAFE_BIND": "true",
+            }
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "--host 0.0.0.0" in log_file.read_text()
+
+
+def test_run_requires_local_bearer_auth(tmp_path):
+    path, _log_file = fake_runtime_path(tmp_path)
+    home = tmp_path / "home"
+    config_file = tmp_path / "cloudflared.yml"
+    config_file.write_text("tunnel: fake-tunnel\n")
+
+    result = run_script(
+        "run",
+        env={
+            "PATH": path,
+            "HOME": str(home),
+            "CRISP_MCP_CONFIG": str(config_file),
+        },
+    )
+
+    assert result.returncode == 1
+    assert "CRISP_MCP_AUTH_MODE=shared-bearer" in result.stderr
+
+
+def test_run_rejects_unsafe_bind_for_tunnel(tmp_path):
+    path, _log_file = fake_runtime_path(tmp_path)
+    home = tmp_path / "home"
+    config_file = tmp_path / "cloudflared.yml"
+    config_file.write_text("tunnel: fake-tunnel\n")
+
+    result = run_script(
+        "run",
+        env=local_auth_env(
+            {
+                "PATH": path,
+                "HOME": str(home),
+                "CRISP_MCP_CONFIG": str(config_file),
+                "CRISP_MCP_BIND": "0.0.0.0",
+            }
+        ),
+    )
+
+    assert result.returncode == 1
+    assert "CRISP_MCP_BIND must stay loopback" in result.stderr
+
+
+def test_run_rejects_unauthenticated_http_bypass(tmp_path):
+    path, _log_file = fake_runtime_path(tmp_path)
+    home = tmp_path / "home"
+    config_file = tmp_path / "cloudflared.yml"
+    config_file.write_text("tunnel: fake-tunnel\n")
+
+    result = run_script(
+        "run",
+        env=local_auth_env(
+            {
+                "PATH": path,
+                "HOME": str(home),
+                "CRISP_MCP_CONFIG": str(config_file),
+                "CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP": "true",
+            }
+        ),
+    )
+
+    assert result.returncode == 1
+    assert "CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP" in result.stderr
 
 
 def test_tunnel_runs_cloudflared_with_generated_config(tmp_path):
@@ -544,17 +677,19 @@ def test_run_with_skip_server_waits_for_origin_override_and_runs_tunnel(tmp_path
         "--origin-service",
         "http://127.0.0.1:8123",
         "--skip-server",
-        env={
-            "PATH": path,
-            "HOME": str(home),
-            "CRISP_MCP_CONFIG": str(config_file),
-        },
+        env=local_auth_env(
+            {
+                "PATH": path,
+                "HOME": str(home),
+                "CRISP_MCP_CONFIG": str(config_file),
+            }
+        ),
     )
 
     assert result.returncode == 0, result.stderr
     log = log_file.read_text()
     assert "wait http://127.0.0.1:8123" in log
-    assert "uv run fastmcp" not in log
+    assert "uv run python -m crisp_mcp" not in log
     assert (
         f"cloudflared tunnel --origincert {home}/.cloudflared/cert-neatlyhealth-app.pem "
         f"--config {config_file} run crisp-mcp-dev"
@@ -571,11 +706,13 @@ def test_run_warns_when_origin_override_keeps_default_server(tmp_path):
         "run",
         "--origin-service",
         "http://127.0.0.1:8123",
-        env={
-            "PATH": path,
-            "HOME": str(home),
-            "CRISP_MCP_CONFIG": str(config_file),
-        },
+        env=local_auth_env(
+            {
+                "PATH": path,
+                "HOME": str(home),
+                "CRISP_MCP_CONFIG": str(config_file),
+            }
+        ),
     )
 
     assert result.returncode == 0, result.stderr
@@ -583,7 +720,7 @@ def test_run_warns_when_origin_override_keeps_default_server(tmp_path):
     assert "cloudflared will route to http://127.0.0.1:8123" in result.stderr
     log = log_file.read_text()
     assert (
-        "uv run fastmcp run src/crisp_mcp/server.py "
+        "uv run python -m crisp_mcp "
         "--transport streamable-http --host 127.0.0.1 --port 8300 --path /mcp"
     ) in log
     assert "wait http://127.0.0.1:8123" in log

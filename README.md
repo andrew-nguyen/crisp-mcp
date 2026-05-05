@@ -53,6 +53,10 @@ CRISP_API_BASE_URL=https://api.crisp.chat/v1
 CRISP_TIMEOUT_SECONDS=10
 CRISP_ALLOW_WRITES=false
 CRISP_ALLOW_DESTRUCTIVE=false
+CRISP_MCP_AUTH_MODE=off
+CRISP_MCP_BEARER_TOKEN=
+CRISP_MCP_AUTH_CLIENT_ID=crisp-mcp-dev-client
+CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP=false
 ```
 
 By default the server loads `.env.local` if it exists. Set `CRISP_ENV` to
@@ -75,6 +79,13 @@ flows are outside this implementation scope.
 ## MCP Client Config
 
 An example stdio config is available in `mcp.json.example`.
+
+An example remote Streamable HTTP config is available in
+`mcp.remote.json.example`. Remote clients must send:
+
+```http
+Authorization: Bearer <CRISP_MCP_BEARER_TOKEN>
+```
 
 ## Cloudflare Tunnel Testing
 
@@ -116,6 +127,28 @@ scripts/crisp-mcp-tunnel.sh dry-run
 scripts/crisp-mcp-tunnel.sh dry-run --origin-service http://127.0.0.1:8123
 ```
 
+The tunnel is a dev-server access path for other agents, not the auth layer.
+Local MCP auth is enforced by the FastMCP server. Before starting HTTP or the
+tunnel, set a shared bearer token:
+
+```bash
+export CRISP_MCP_AUTH_MODE=shared-bearer
+export CRISP_MCP_BEARER_TOKEN="$(openssl rand -hex 32)"
+```
+
+Direct HTTP startup fails closed without those variables:
+
+```bash
+uv run python -m crisp_mcp \
+  --transport streamable-http \
+  --host 127.0.0.1 \
+  --port 8300 \
+  --path /mcp
+```
+
+`CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP=true` is only for non-tunneled local
+debugging. The tunnel helper rejects that bypass.
+
 Create or reuse the named tunnel, route DNS, write
 `.cloudflared/crisp-mcp-dev.yml`, and validate the ingress rules:
 
@@ -129,6 +162,36 @@ start the Cloudflare Tunnel:
 ```bash
 scripts/crisp-mcp-tunnel.sh run
 ```
+
+Remote agents should connect to:
+
+```text
+https://crisp-mcp-dev.neatlyhealth.app/mcp
+```
+
+with:
+
+```http
+Authorization: Bearer <CRISP_MCP_BEARER_TOKEN>
+```
+
+Tunnel auth smoke checks:
+
+```bash
+curl -i "https://crisp-mcp-dev.neatlyhealth.app/mcp"
+curl -i -H "Authorization: Bearer wrong-token" \
+  "https://crisp-mcp-dev.neatlyhealth.app/mcp"
+curl -i \
+  -H "Authorization: Bearer ${CRISP_MCP_BEARER_TOKEN}" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+  "https://crisp-mcp-dev.neatlyhealth.app/mcp"
+```
+
+The first two requests should return `401`. The last request should not return
+`401`; use a real MCP client with the same header for full initialize/list-tools
+verification.
 
 For split-terminal debugging, run either side directly:
 
@@ -226,3 +289,12 @@ uv run pytest tests/test_live_read_only.py -m live
 
 With credentials exported, the same command performs one `get.a.website`
 read-only request and prints no token values.
+
+Live tunnel auth smoke testing is also skipped unless the tunnel URL and bearer
+token are exported:
+
+```bash
+export CRISP_MCP_LIVE_TUNNEL_URL="https://crisp-mcp-dev.neatlyhealth.app/mcp"
+export CRISP_MCP_BEARER_TOKEN="..."
+uv run pytest tests/test_live_tunnel_auth.py -m live
+```

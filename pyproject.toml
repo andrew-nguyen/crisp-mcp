@@ -26,7 +26,7 @@ dev = [
 
 [tool.pytest.ini_options]
 markers = [
-    "live: tests that call the live Crisp REST API and require credentials",
+    "live: tests that call live external services and require credentials",
 ]
 
 [build-system]

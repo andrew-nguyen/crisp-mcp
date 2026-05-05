@@ -4,14 +4,29 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import dotenv_values
 
 DEFAULT_API_BASE_URL = "https://api.crisp.chat/v1"
 DEFAULT_TIMEOUT_SECONDS = 10.0
+DEFAULT_MCP_AUTH_CLIENT_ID = "crisp-mcp-dev-client"
 SUPPORTED_ENVIRONMENTS = ("local", "staging", "production")
+SUPPORTED_MCP_AUTH_MODES = ("off", "shared-bearer")
+HTTP_TRANSPORTS = {"http", "sse", "streamable-http"}
+
+
+@dataclass(frozen=True)
+class MCPAuthConfig:
+    mode: str = "off"
+    bearer_token: str | None = None
+    client_id: str = DEFAULT_MCP_AUTH_CLIENT_ID
+    allow_unauthenticated_http: bool = False
+
+    @property
+    def is_enabled(self) -> bool:
+        return self.mode == "shared-bearer"
 
 
 @dataclass(frozen=True)
@@ -25,6 +40,7 @@ class CrispConfig:
     allow_destructive: bool = False
     environment: str = "local"
     env_file: str | None = None
+    mcp_auth: MCPAuthConfig = field(default_factory=MCPAuthConfig)
 
     @property
     def has_credentials(self) -> bool:
@@ -62,6 +78,23 @@ def load_config(
         ),
         environment=environment,
         env_file=str(dotenv_path) if dotenv_path and dotenv_path.exists() else None,
+        mcp_auth=_load_mcp_auth_config(env),
+    )
+
+
+def validate_http_auth_policy(config: CrispConfig, transport: str) -> None:
+    if transport not in HTTP_TRANSPORTS:
+        return
+    if config.mcp_auth.is_enabled:
+        return
+    if config.mcp_auth.allow_unauthenticated_http:
+        return
+
+    raise ValueError(
+        "HTTP MCP transports require local bearer auth. Set "
+        "CRISP_MCP_AUTH_MODE=shared-bearer and CRISP_MCP_BEARER_TOKEN, or set "
+        "CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP=true only for non-tunneled local "
+        "debugging."
     )
 
 
@@ -102,6 +135,29 @@ def _load_dotenv_values(path: Path | None) -> dict[str, str]:
         for key, value in dotenv_values(path).items()
         if value is not None
     }
+
+
+def _load_mcp_auth_config(env: Mapping[str, str]) -> MCPAuthConfig:
+    mode = (_optional_env(env, "CRISP_MCP_AUTH_MODE") or "off").lower()
+    if mode not in SUPPORTED_MCP_AUTH_MODES:
+        supported = ", ".join(SUPPORTED_MCP_AUTH_MODES)
+        raise ValueError(f"CRISP_MCP_AUTH_MODE must be one of: {supported}")
+
+    bearer_token = _optional_env(env, "CRISP_MCP_BEARER_TOKEN")
+    if mode == "shared-bearer" and bearer_token is None:
+        raise ValueError("CRISP_MCP_BEARER_TOKEN is required for shared-bearer auth")
+
+    return MCPAuthConfig(
+        mode=mode,
+        bearer_token=bearer_token,
+        client_id=_optional_env(env, "CRISP_MCP_AUTH_CLIENT_ID")
+        or DEFAULT_MCP_AUTH_CLIENT_ID,
+        allow_unauthenticated_http=_bool_env(
+            env,
+            "CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP",
+            default=False,
+        ),
+    )
 
 
 def _optional_env(env: Mapping[str, str], name: str) -> str | None:

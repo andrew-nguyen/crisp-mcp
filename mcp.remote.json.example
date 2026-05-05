@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "crisp-remote": {
+      "url": "https://crisp-mcp-dev.neatlyhealth.app/mcp",
+      "headers": {
+        "Authorization": "Bearer ${CRISP_MCP_BEARER_TOKEN}"
+      }
+    }
+  }
+}
