@@ -3,6 +3,7 @@ name = "crisp-mcp"
 version = "0.1.0"
 description = "FastMCP server for the Crisp REST API"
 readme = "README.md"
+license = "MIT"
 authors = [
     { name = "Andrew Nguyen", email = "andrew@na-consulting.net" }
 ]
