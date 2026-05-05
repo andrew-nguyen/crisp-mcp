@@ -6,8 +6,10 @@ from crisp_mcp.catalog import (
     EndpointSafety,
     filter_operations,
     get_operation,
+    get_query_parameter_specs,
     interpolate_operation_path,
     validate_operation_call,
+    validate_operation_query,
 )
 
 
@@ -108,3 +110,44 @@ def test_validate_operation_call_rejects_unknown_missing_and_wrong_safety():
             expected_safety=EndpointSafety.WRITE,
             path_params={"website_id": "website-id"},
         )
+
+
+@pytest.mark.parametrize(
+    "operation_id",
+    ["list.conversations", "list.people.profiles"],
+)
+def test_query_parameter_specs_include_per_page_bounds(operation_id):
+    specs = get_query_parameter_specs(get_operation(operation_id))
+
+    assert specs["per_page"] == {
+        "type": "integer",
+        "minimum": 20,
+        "maximum": 50,
+        "default": 20,
+        "allowed_values": None,
+        "description": "Crisp page size. Omit for the default page size.",
+    }
+
+
+def test_validate_operation_query_normalizes_integer_strings():
+    endpoint = get_operation("list.conversations")
+
+    assert validate_operation_query(endpoint, {"per_page": "20"}) == {"per_page": 20}
+    assert validate_operation_query(endpoint, {"per_page": 50}) == {"per_page": 50}
+    assert validate_operation_query(endpoint, None) is None
+
+
+def test_validate_operation_query_rejects_unknown_non_numeric_and_range_errors():
+    endpoint = get_operation("list.conversations")
+
+    with pytest.raises(CatalogError, match="Unknown query parameter.*surprise"):
+        validate_operation_query(endpoint, {"surprise": "x"})
+
+    with pytest.raises(CatalogError, match="list.conversations.*per_page.*20..50.*5"):
+        validate_operation_query(endpoint, {"per_page": 5})
+
+    with pytest.raises(CatalogError, match="list.conversations.*per_page.*20..50.*51"):
+        validate_operation_query(endpoint, {"per_page": 51})
+
+    with pytest.raises(CatalogError, match="per_page.*integer.*many"):
+        validate_operation_query(endpoint, {"per_page": "many"})

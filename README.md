@@ -27,13 +27,10 @@ uv run python -m crisp_mcp --env staging
 uv run python -m crisp_mcp --env production
 ```
 
-List the MCP surface without credentials:
-
-```bash
-uv run fastmcp list src/crisp_mcp/server.py --json --resources
-```
-
 ## Configuration
+
+`CRISP_TOKEN_ID`, `CRISP_TOKEN_KEY`, and `CRISP_WEBSITE_ID` are mandatory. The
+server fails before startup if any of them are missing or blank.
 
 Credentials can be loaded from environment-specific dotenv files:
 
@@ -75,6 +72,13 @@ ignored by git.
 Crisp Website Tokens are generated from the Crisp workspace settings. Use a
 Website Token for this server; Plugin Token and multi-workspace Marketplace
 flows are outside this implementation scope.
+
+## Required Website Configuration
+
+Each `crisp-mcp` instance is bound to one Crisp workspace through
+`CRISP_WEBSITE_ID`. The `website_id` path parameter is owned by the server:
+omit it from tool `path_params`, and provide only the remaining path parameters
+listed in `client_required_path_parameters`.
 
 ## MCP Client Config
 
@@ -248,8 +252,23 @@ uv run fastmcp call src/crisp_mcp/server.py crisp_call_read_operation \
   --json
 ```
 
-If an operation path needs `{website_id}` and the tool input omits it, the
-server uses `CRISP_WEBSITE_ID` from the selected dotenv file or OS environment.
+For operation paths with other parameters, provide only client-required values:
+
+```bash
+uv run fastmcp call src/crisp_mcp/server.py crisp_call_read_operation \
+  --input-json '{"operation_id":"list.conversations","path_params":{"page_number":"1"}}' \
+  --json
+```
+
+If an operation path needs `{website_id}`, the server always uses
+`CRISP_WEBSITE_ID` from the selected dotenv file or OS environment. Client input
+that includes `website_id` is rejected locally.
+
+## Pagination Constraints
+
+For `list.conversations` and `list.people.profiles`, omit `per_page` to use
+Crisp's default page size, or pass an integer from `20` through `50`. Values
+outside that range are rejected locally before any Crisp API request is sent.
 
 Routine writes use `crisp_call_write_operation` and require:
 

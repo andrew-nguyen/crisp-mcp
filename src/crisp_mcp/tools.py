@@ -12,7 +12,10 @@ from crisp_mcp.catalog import (
     EndpointSafety,
     filter_operations,
     get_operation,
-    validate_operation_call,
+    get_query_parameter_specs,
+    interpolate_operation_path,
+    validate_operation_selection,
+    validate_operation_query,
 )
 from crisp_mcp.config import CrispConfig
 from crisp_mcp.errors import CrispMCPError
@@ -52,7 +55,7 @@ def register_tools(server: FastMCP, config: CrispConfig) -> None:
     ) -> list[dict[str, Any]]:
         """List known Crisp REST operations."""
         return [
-            endpoint.to_dict()
+            _operation_payload(config, endpoint)
             for endpoint in filter_operations(
                 method=method,
                 tag=tag,
@@ -73,7 +76,7 @@ def register_tools(server: FastMCP, config: CrispConfig) -> None:
     )
     def crisp_get_operation(operation_id: str) -> dict[str, Any]:
         """Return metadata for one Crisp REST operation."""
-        return get_operation(operation_id).to_dict()
+        return _operation_payload(config, get_operation(operation_id))
 
     @server.tool(
         name="crisp_call_read_operation",
@@ -91,13 +94,19 @@ def register_tools(server: FastMCP, config: CrispConfig) -> None:
         query: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Call a read-only Crisp REST operation."""
-        operation_path_params = _with_default_website_id(config, path_params)
-        endpoint = validate_operation_call(
+        endpoint = validate_operation_selection(
             operation_id,
             expected_safety=EndpointSafety.READ,
-            path_params=operation_path_params,
         )
-        return await _call_endpoint(config, endpoint, operation_path_params, query=query)
+        operation_path_params = _resolve_path_params(config, endpoint, path_params)
+        interpolate_operation_path(endpoint, operation_path_params)
+        operation_query = validate_operation_query(endpoint, query)
+        return await _call_endpoint(
+            config,
+            endpoint,
+            operation_path_params,
+            query=operation_query,
+        )
 
     @server.tool(
         name="crisp_call_write_operation",
@@ -117,18 +126,21 @@ def register_tools(server: FastMCP, config: CrispConfig) -> None:
     ) -> dict[str, Any]:
         """Call a non-destructive Crisp REST mutation."""
         if not config.allow_writes:
-            raise CrispMCPError("CRISP_ALLOW_WRITES must be true to call write operations")
-        operation_path_params = _with_default_website_id(config, path_params)
-        endpoint = validate_operation_call(
+            raise CrispMCPError(
+                "CRISP_ALLOW_WRITES must be true to call write operations"
+            )
+        endpoint = validate_operation_selection(
             operation_id,
             expected_safety=EndpointSafety.WRITE,
-            path_params=operation_path_params,
         )
+        operation_path_params = _resolve_path_params(config, endpoint, path_params)
+        interpolate_operation_path(endpoint, operation_path_params)
+        operation_query = validate_operation_query(endpoint, query)
         return await _call_endpoint(
             config,
             endpoint,
             operation_path_params,
-            query=query,
+            query=operation_query,
             body=body,
         )
 
@@ -158,17 +170,18 @@ def register_tools(server: FastMCP, config: CrispConfig) -> None:
             raise CrispMCPError(
                 "confirm_destructive must be true to call destructive operations"
             )
-        operation_path_params = _with_default_website_id(config, path_params)
-        endpoint = validate_operation_call(
+        endpoint = validate_operation_selection(
             operation_id,
             expected_safety=EndpointSafety.DESTRUCTIVE,
-            path_params=operation_path_params,
         )
+        operation_path_params = _resolve_path_params(config, endpoint, path_params)
+        interpolate_operation_path(endpoint, operation_path_params)
+        operation_query = validate_operation_query(endpoint, query)
         return await _call_endpoint(
             config,
             endpoint,
             operation_path_params,
-            query=query,
+            query=operation_query,
             body=body,
         )
 
@@ -190,7 +203,7 @@ def register_tools(server: FastMCP, config: CrispConfig) -> None:
         annotations={"readOnlyHint": True},
     )
     def crisp_operations_resource() -> list[dict[str, Any]]:
-        return [endpoint.to_dict() for endpoint in CATALOG]
+        return [_operation_payload(config, endpoint) for endpoint in CATALOG]
 
     @server.resource(
         "crisp://operations/{operation_id}",
@@ -200,7 +213,7 @@ def register_tools(server: FastMCP, config: CrispConfig) -> None:
         annotations={"readOnlyHint": True},
     )
     def crisp_operation_resource(operation_id: str) -> dict[str, Any]:
-        return get_operation(operation_id).to_dict()
+        return _operation_payload(config, get_operation(operation_id))
 
 
 async def _call_endpoint(
@@ -220,13 +233,40 @@ async def _call_endpoint(
     )
 
 
-def _with_default_website_id(
+def _operation_payload(config: CrispConfig, endpoint: Endpoint) -> dict[str, Any]:
+    payload = endpoint.to_dict()
+    server_defaulted_path_parameters = [
+        name for name in endpoint.path_parameters if name == "website_id"
+    ]
+    payload["server_defaulted_path_parameters"] = server_defaulted_path_parameters
+    payload["client_required_path_parameters"] = [
+        name
+        for name in endpoint.path_parameters
+        if name not in server_defaulted_path_parameters
+    ]
+    payload["usage_notes"] = []
+    if "website_id" in server_defaulted_path_parameters:
+        payload["usage_notes"].append(
+            "website_id is owned by this MCP server; omit it from path_params."
+        )
+    payload["website_id_configured"] = bool(config.website_id)
+    payload["query_parameter_specs"] = get_query_parameter_specs(endpoint)
+    return payload
+
+
+def _resolve_path_params(
     config: CrispConfig,
+    endpoint: Endpoint,
     path_params: dict[str, Any] | None,
 ) -> dict[str, Any]:
     resolved = dict(path_params or {})
-    if "website_id" not in resolved and config.website_id:
-        resolved["website_id"] = config.website_id
+    if "website_id" not in endpoint.path_parameters:
+        return resolved
+    if "website_id" in resolved:
+        raise CrispMCPError(
+            "website_id is owned by this MCP server; omit it from path_params."
+        )
+    resolved["website_id"] = config.website_id
     return resolved
 
 
@@ -236,6 +276,7 @@ def _server_info_payload(config: CrispConfig) -> dict[str, Any]:
         "api_base_url": config.api_base_url,
         "credentials_configured": config.has_credentials,
         "website_id_configured": bool(config.website_id),
+        "server_owned_path_parameters": ["website_id"],
         "allow_writes": config.allow_writes,
         "allow_destructive": config.allow_destructive,
         "operation_count": len(CATALOG),

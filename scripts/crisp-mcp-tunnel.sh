@@ -37,7 +37,6 @@ Commands:
   run        Start the local FastMCP server and Cloudflare Tunnel.
   server     Start only the local FastMCP HTTP server.
   tunnel     Run only cloudflared using the generated config.
-  status     Show tunnel defaults and cloudflared tunnel info.
 
 Options:
   --origin-service URL   Cloudflared ingress origin service.
@@ -685,10 +684,6 @@ run_tunnel_with_server_orchestration() {
   return "${tunnel_status}"
 }
 
-not_implemented() {
-  die "the '$1' command is planned for a later implementation phase"
-}
-
 main() {
   local command="${1:-help}"
   if (($# > 0)); then
@@ -718,10 +713,6 @@ main() {
   tunnel)
     parse_options "$@"
     run_cloudflared_tunnel_foreground
-    ;;
-  status)
-    parse_options "$@"
-    not_implemented "${command}"
     ;;
   *)
     die "unknown command: ${command}"

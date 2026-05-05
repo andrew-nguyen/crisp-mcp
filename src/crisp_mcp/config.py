@@ -15,6 +15,7 @@ DEFAULT_MCP_AUTH_CLIENT_ID = "crisp-mcp-dev-client"
 SUPPORTED_ENVIRONMENTS = ("local", "staging", "production")
 SUPPORTED_MCP_AUTH_MODES = ("off", "shared-bearer")
 HTTP_TRANSPORTS = {"http", "sse", "streamable-http"}
+REQUIRED_CRISP_ENV_VARS = ("CRISP_TOKEN_ID", "CRISP_TOKEN_KEY", "CRISP_WEBSITE_ID")
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,7 @@ def load_config(
     dotenv_env = _load_dotenv_values(dotenv_path)
     env = {**dotenv_env, **process_env}
 
-    return CrispConfig(
+    config = CrispConfig(
         token_id=_optional_env(env, "CRISP_TOKEN_ID"),
         token_key=_optional_env(env, "CRISP_TOKEN_KEY"),
         website_id=_optional_env(env, "CRISP_WEBSITE_ID"),
@@ -80,6 +81,23 @@ def load_config(
         env_file=str(dotenv_path) if dotenv_path and dotenv_path.exists() else None,
         mcp_auth=_load_mcp_auth_config(env),
     )
+    validate_required_crisp_config(config)
+    return config
+
+
+def validate_required_crisp_config(config: CrispConfig) -> None:
+    missing = [
+        env_name
+        for env_name, value in (
+            ("CRISP_TOKEN_ID", config.token_id),
+            ("CRISP_TOKEN_KEY", config.token_key),
+            ("CRISP_WEBSITE_ID", config.website_id),
+        )
+        if value is None or not value.strip()
+    ]
+    if missing:
+        required = ", ".join(missing)
+        raise ValueError(f"Missing required Crisp configuration: {required}")
 
 
 def validate_http_auth_policy(config: CrispConfig, transport: str) -> None:
@@ -143,9 +161,13 @@ def _load_mcp_auth_config(env: Mapping[str, str]) -> MCPAuthConfig:
         supported = ", ".join(SUPPORTED_MCP_AUTH_MODES)
         raise ValueError(f"CRISP_MCP_AUTH_MODE must be one of: {supported}")
 
-    bearer_token = _optional_env(env, "CRISP_MCP_BEARER_TOKEN")
-    if mode == "shared-bearer" and bearer_token is None:
-        raise ValueError("CRISP_MCP_BEARER_TOKEN is required for shared-bearer auth")
+    bearer_token = None
+    if mode == "shared-bearer":
+        bearer_token = _optional_env(env, "CRISP_MCP_BEARER_TOKEN")
+        if bearer_token is None:
+            raise ValueError(
+                "CRISP_MCP_BEARER_TOKEN is required for shared-bearer auth"
+            )
 
     return MCPAuthConfig(
         mode=mode,

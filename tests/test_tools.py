@@ -24,7 +24,7 @@ def _tool_json(result):
 
 @pytest.mark.asyncio
 async def test_catalog_tools_return_operations():
-    server = create_server(CrispConfig())
+    server = create_server(_configured())
 
     listed = _tool_json(await server.call_tool("crisp_list_operations", {}))
     operation = _tool_json(
@@ -37,6 +37,9 @@ async def test_catalog_tools_return_operations():
     assert len(listed) == 152
     assert operation["operation_id"] == "get.a.website"
     assert operation["safety"] == "read"
+    assert operation["server_defaulted_path_parameters"] == ["website_id"]
+    assert operation["client_required_path_parameters"] == []
+    assert operation["website_id_configured"] is True
 
 
 @pytest.mark.asyncio
@@ -51,10 +54,7 @@ async def test_read_operation_dispatches_to_rest_client(httpx_mock):
     result = _tool_json(
         await server.call_tool(
             "crisp_call_read_operation",
-            {
-                "operation_id": "get.a.website",
-                "path_params": {"website_id": "website-id"},
-            },
+            {"operation_id": "get.a.website"},
         )
     )
 
@@ -90,7 +90,6 @@ async def test_write_operation_requires_runtime_write_gate(httpx_mock):
             "crisp_call_write_operation",
             {
                 "operation_id": "update.website.settings",
-                "path_params": {"website_id": "website-id"},
                 "body": {"settings": {}},
             },
         )
@@ -107,7 +106,6 @@ async def test_write_operation_requires_runtime_write_gate(httpx_mock):
             "crisp_call_write_operation",
             {
                 "operation_id": "update.website.settings",
-                "path_params": {"website_id": "website-id"},
                 "body": {"settings": {}},
             },
         )
@@ -125,7 +123,6 @@ async def test_destructive_operation_requires_env_gate_and_confirmation(httpx_mo
             "crisp_call_destructive_operation",
             {
                 "operation_id": "roll.verify.key",
-                "path_params": {"website_id": "website-id"},
                 "confirm_destructive": True,
             },
         )
@@ -136,7 +133,6 @@ async def test_destructive_operation_requires_env_gate_and_confirmation(httpx_mo
             "crisp_call_destructive_operation",
             {
                 "operation_id": "roll.verify.key",
-                "path_params": {"website_id": "website-id"},
             },
         )
 
@@ -151,7 +147,6 @@ async def test_destructive_operation_requires_env_gate_and_confirmation(httpx_mo
             "crisp_call_destructive_operation",
             {
                 "operation_id": "roll.verify.key",
-                "path_params": {"website_id": "website-id"},
                 "confirm_destructive": True,
             },
         )
@@ -169,6 +164,144 @@ async def test_read_tool_cannot_invoke_write_operation():
             "crisp_call_read_operation",
             {
                 "operation_id": "update.website.settings",
+            },
+        )
+
+
+@pytest.mark.asyncio
+async def test_operation_metadata_marks_website_id_as_server_owned():
+    server = create_server(_configured())
+
+    conversations = _tool_json(
+        await server.call_tool(
+            "crisp_get_operation",
+            {"operation_id": "list.conversations"},
+        )
+    )
+    messages = _tool_json(
+        await server.call_tool(
+            "crisp_get_operation",
+            {"operation_id": "get.messages.in.conversation"},
+        )
+    )
+
+    assert conversations["path_parameters"] == ["website_id", "page_number"]
+    assert conversations["server_defaulted_path_parameters"] == ["website_id"]
+    assert conversations["client_required_path_parameters"] == ["page_number"]
+    assert conversations["query_parameter_specs"]["per_page"]["minimum"] == 20
+    assert conversations["query_parameter_specs"]["per_page"]["maximum"] == 50
+    assert "omit it from path_params" in conversations["usage_notes"][0]
+    assert messages["client_required_path_parameters"] == ["session_id"]
+
+
+@pytest.mark.asyncio
+async def test_read_operation_rejects_client_supplied_website_id(httpx_mock):
+    server = create_server(_configured())
+
+    with pytest.raises(Exception, match="website_id is owned"):
+        await server.call_tool(
+            "crisp_call_read_operation",
+            {
+                "operation_id": "get.a.website",
                 "path_params": {"website_id": "website-id"},
             },
         )
+
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation_id", "path_suffix"),
+    [
+        ("list.conversations", "conversations/1"),
+        ("list.people.profiles", "people/profiles/1"),
+    ],
+)
+async def test_read_operation_rejects_per_page_underflow_locally(
+    httpx_mock,
+    operation_id,
+    path_suffix,
+):
+    server = create_server(_configured())
+
+    with pytest.raises(Exception, match=f"{operation_id}.*per_page.*20..50.*5"):
+        await server.call_tool(
+            "crisp_call_read_operation",
+            {
+                "operation_id": operation_id,
+                "path_params": {"page_number": "1"},
+                "query": {"per_page": 5},
+            },
+        )
+
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation_id", "path_suffix"),
+    [
+        ("list.conversations", "conversations/1"),
+        ("list.people.profiles", "people/profiles/1"),
+    ],
+)
+async def test_read_operation_accepts_valid_per_page(
+    httpx_mock,
+    operation_id,
+    path_suffix,
+):
+    httpx_mock.add_response(
+        method="GET",
+        url=f"https://api.crisp.chat/v1/website/website-id/{path_suffix}?per_page=20",
+        json={"error": False, "data": []},
+    )
+    server = create_server(_configured())
+
+    result = _tool_json(
+        await server.call_tool(
+            "crisp_call_read_operation",
+            {
+                "operation_id": operation_id,
+                "path_params": {"page_number": "1"},
+                "query": {"per_page": "20"},
+            },
+        )
+    )
+
+    assert result["data"] == []
+    assert httpx_mock.get_requests()[0].url.query == b"per_page=20"
+
+
+@pytest.mark.asyncio
+async def test_read_operation_rejects_per_page_overflow_locally(httpx_mock):
+    server = create_server(_configured())
+
+    with pytest.raises(Exception, match="list.conversations.*per_page.*20..50.*51"):
+        await server.call_tool(
+            "crisp_call_read_operation",
+            {
+                "operation_id": "list.conversations",
+                "path_params": {"page_number": "1"},
+                "query": {"per_page": 51},
+            },
+        )
+
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.asyncio
+async def test_read_operation_rejects_unknown_query_parameter_locally(httpx_mock):
+    server = create_server(_configured())
+
+    with pytest.raises(Exception, match="Unknown query parameter.*unknown"):
+        await server.call_tool(
+            "crisp_call_read_operation",
+            {
+                "operation_id": "list.conversations",
+                "path_params": {"page_number": "1"},
+                "query": {"unknown": "value"},
+            },
+        )
+
+    assert httpx_mock.get_requests() == []

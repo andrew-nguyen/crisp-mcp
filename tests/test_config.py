@@ -3,12 +3,37 @@ import pytest
 from crisp_mcp.config import (
     CrispConfig,
     MCPAuthConfig,
+    REQUIRED_CRISP_ENV_VARS,
     load_config,
     validate_http_auth_policy,
 )
 
 
-def test_load_config_allows_missing_credentials(monkeypatch):
+MCP_AUTH_ENV_VARS = (
+    "CRISP_MCP_AUTH_MODE",
+    "CRISP_MCP_BEARER_TOKEN",
+    "CRISP_MCP_AUTH_CLIENT_ID",
+    "CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP",
+)
+
+
+def clear_mcp_auth_env(monkeypatch):
+    for name in MCP_AUTH_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def set_required_crisp_env(monkeypatch):
+    monkeypatch.setenv("CRISP_TOKEN_ID", "token-id")
+    monkeypatch.setenv("CRISP_TOKEN_KEY", "token-key")
+    monkeypatch.setenv("CRISP_WEBSITE_ID", "website-id")
+
+
+def clear_required_crisp_env(monkeypatch):
+    for name in REQUIRED_CRISP_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_load_config_rejects_missing_required_crisp_config(monkeypatch):
     monkeypatch.delenv("CRISP_TOKEN_ID", raising=False)
     monkeypatch.delenv("CRISP_TOKEN_KEY", raising=False)
     monkeypatch.delenv("CRISP_WEBSITE_ID", raising=False)
@@ -18,30 +43,38 @@ def test_load_config_allows_missing_credentials(monkeypatch):
     monkeypatch.delenv("CRISP_ALLOW_DESTRUCTIVE", raising=False)
     monkeypatch.delenv("CRISP_ENV", raising=False)
     monkeypatch.delenv("CRISP_ENV_FILE", raising=False)
-    monkeypatch.delenv("CRISP_MCP_AUTH_MODE", raising=False)
-    monkeypatch.delenv("CRISP_MCP_BEARER_TOKEN", raising=False)
-    monkeypatch.delenv("CRISP_MCP_AUTH_CLIENT_ID", raising=False)
-    monkeypatch.delenv("CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP", raising=False)
+    clear_mcp_auth_env(monkeypatch)
 
-    config = load_config()
+    with pytest.raises(ValueError) as exc_info:
+        load_config()
 
-    assert config.token_id is None
-    assert config.token_key is None
-    assert config.website_id is None
-    assert config.api_base_url == "https://api.crisp.chat/v1"
-    assert config.timeout_seconds == 10.0
-    assert config.allow_writes is False
-    assert config.allow_destructive is False
-    assert config.environment == "local"
-    assert config.env_file is None
-    assert config.has_credentials is False
-    assert config.mcp_auth == MCPAuthConfig()
+    message = str(exc_info.value)
+    assert "Missing required Crisp configuration" in message
+    for name in REQUIRED_CRISP_ENV_VARS:
+        assert name in message
+
+
+@pytest.mark.parametrize("name", REQUIRED_CRISP_ENV_VARS)
+def test_load_config_rejects_each_missing_or_blank_required_var(monkeypatch, name):
+    clear_mcp_auth_env(monkeypatch)
+    monkeypatch.delenv("CRISP_ENV", raising=False)
+    monkeypatch.delenv("CRISP_ENV_FILE", raising=False)
+    set_required_crisp_env(monkeypatch)
+    monkeypatch.delenv(name, raising=False)
+
+    with pytest.raises(ValueError, match=name):
+        load_config()
+
+    set_required_crisp_env(monkeypatch)
+    monkeypatch.setenv(name, "  ")
+
+    with pytest.raises(ValueError, match=name):
+        load_config()
 
 
 def test_load_config_reads_environment(monkeypatch):
-    monkeypatch.setenv("CRISP_TOKEN_ID", "token-id")
-    monkeypatch.setenv("CRISP_TOKEN_KEY", "token-key")
-    monkeypatch.setenv("CRISP_WEBSITE_ID", "website-id")
+    clear_mcp_auth_env(monkeypatch)
+    set_required_crisp_env(monkeypatch)
     monkeypatch.setenv("CRISP_API_BASE_URL", "https://example.test/crisp")
     monkeypatch.setenv("CRISP_TIMEOUT_SECONDS", "2.5")
     monkeypatch.setenv("CRISP_ALLOW_WRITES", "true")
@@ -61,11 +94,22 @@ def test_load_config_reads_environment(monkeypatch):
     assert config.has_credentials is True
 
 
+def test_load_config_ignores_bearer_token_when_auth_mode_off(monkeypatch):
+    set_required_crisp_env(monkeypatch)
+    monkeypatch.setenv("CRISP_MCP_AUTH_MODE", "off")
+    monkeypatch.setenv("CRISP_MCP_BEARER_TOKEN", "test-token")
+    monkeypatch.delenv("CRISP_MCP_AUTH_CLIENT_ID", raising=False)
+    monkeypatch.delenv("CRISP_MCP_ALLOW_UNAUTHENTICATED_HTTP", raising=False)
+    monkeypatch.delenv("CRISP_ENV_FILE", raising=False)
+
+    config = load_config()
+
+    assert config.mcp_auth == MCPAuthConfig(mode="off", bearer_token=None)
+
+
 def test_load_config_reads_default_local_dotenv(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CRISP_TOKEN_ID", raising=False)
-    monkeypatch.delenv("CRISP_TOKEN_KEY", raising=False)
-    monkeypatch.delenv("CRISP_WEBSITE_ID", raising=False)
+    clear_required_crisp_env(monkeypatch)
     monkeypatch.delenv("CRISP_ENV", raising=False)
     monkeypatch.delenv("CRISP_ENV_FILE", raising=False)
     tmp_path.joinpath(".env.local").write_text(
@@ -89,6 +133,7 @@ def test_load_config_reads_default_local_dotenv(monkeypatch, tmp_path):
 
 def test_load_config_selects_named_environment_file(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    clear_required_crisp_env(monkeypatch)
     monkeypatch.setenv("CRISP_ENV", "staging")
     monkeypatch.delenv("CRISP_ENV_FILE", raising=False)
     tmp_path.joinpath(".env.local").write_text("CRISP_TOKEN_ID=local-id\n")
@@ -113,6 +158,7 @@ def test_load_config_selects_named_environment_file(monkeypatch, tmp_path):
 
 def test_load_config_os_environment_overrides_dotenv(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    clear_required_crisp_env(monkeypatch)
     monkeypatch.setenv("CRISP_ENV", "production")
     monkeypatch.setenv("CRISP_TOKEN_KEY", "shell-key")
     monkeypatch.delenv("CRISP_ENV_FILE", raising=False)
@@ -134,6 +180,7 @@ def test_load_config_os_environment_overrides_dotenv(monkeypatch, tmp_path):
 
 
 def test_load_config_rejects_unknown_environment(monkeypatch):
+    set_required_crisp_env(monkeypatch)
     monkeypatch.setenv("CRISP_ENV", "qa")
     monkeypatch.delenv("CRISP_ENV_FILE", raising=False)
 
@@ -147,6 +194,7 @@ def test_load_config_rejects_unknown_environment(monkeypatch):
 
 
 def test_load_config_reads_shared_bearer_auth(monkeypatch):
+    set_required_crisp_env(monkeypatch)
     monkeypatch.setenv("CRISP_MCP_AUTH_MODE", "shared-bearer")
     monkeypatch.setenv("CRISP_MCP_BEARER_TOKEN", "test-token")
     monkeypatch.setenv("CRISP_MCP_AUTH_CLIENT_ID", "agent-client")
@@ -164,6 +212,7 @@ def test_load_config_reads_shared_bearer_auth(monkeypatch):
 
 
 def test_load_config_rejects_unknown_mcp_auth_mode(monkeypatch):
+    set_required_crisp_env(monkeypatch)
     monkeypatch.setenv("CRISP_MCP_AUTH_MODE", "cloudflare-access")
     monkeypatch.delenv("CRISP_ENV_FILE", raising=False)
 
@@ -172,6 +221,7 @@ def test_load_config_rejects_unknown_mcp_auth_mode(monkeypatch):
 
 
 def test_load_config_rejects_shared_bearer_without_token(monkeypatch):
+    set_required_crisp_env(monkeypatch)
     monkeypatch.setenv("CRISP_MCP_AUTH_MODE", "shared-bearer")
     monkeypatch.delenv("CRISP_MCP_BEARER_TOKEN", raising=False)
     monkeypatch.delenv("CRISP_ENV_FILE", raising=False)
@@ -181,13 +231,23 @@ def test_load_config_rejects_shared_bearer_without_token(monkeypatch):
 
 
 def test_validate_http_auth_policy_allows_stdio_without_auth():
-    config = CrispConfig(mcp_auth=MCPAuthConfig(mode="off"))
+    config = CrispConfig(
+        token_id="token-id",
+        token_key="token-key",
+        website_id="website-id",
+        mcp_auth=MCPAuthConfig(mode="off"),
+    )
 
     validate_http_auth_policy(config, "stdio")
 
 
 def test_validate_http_auth_policy_rejects_http_without_auth():
-    config = CrispConfig(mcp_auth=MCPAuthConfig(mode="off"))
+    config = CrispConfig(
+        token_id="token-id",
+        token_key="token-key",
+        website_id="website-id",
+        mcp_auth=MCPAuthConfig(mode="off"),
+    )
 
     with pytest.raises(ValueError, match="CRISP_MCP_AUTH_MODE=shared-bearer"):
         validate_http_auth_policy(config, "streamable-http")
@@ -195,6 +255,9 @@ def test_validate_http_auth_policy_rejects_http_without_auth():
 
 def test_validate_http_auth_policy_allows_http_with_shared_bearer_auth():
     config = CrispConfig(
+        token_id="token-id",
+        token_key="token-key",
+        website_id="website-id",
         mcp_auth=MCPAuthConfig(
             mode="shared-bearer",
             bearer_token="test-token",
@@ -206,6 +269,9 @@ def test_validate_http_auth_policy_allows_http_with_shared_bearer_auth():
 
 def test_validate_http_auth_policy_allows_explicit_local_http_bypass():
     config = CrispConfig(
+        token_id="token-id",
+        token_key="token-key",
+        website_id="website-id",
         mcp_auth=MCPAuthConfig(
             mode="off",
             allow_unauthenticated_http=True,

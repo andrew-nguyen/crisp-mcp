@@ -1,11 +1,18 @@
 import pytest
 
+from crisp_mcp.config import CrispConfig
 from crisp_mcp.server import create_server
 
 
 @pytest.mark.asyncio
-async def test_fastmcp_lists_tools_and_resources_without_credentials():
-    server = create_server()
+async def test_fastmcp_lists_tools_and_resources_with_required_config():
+    server = create_server(
+        CrispConfig(
+            token_id="token-id",
+            token_key="token-key",
+            website_id="website-id",
+        )
+    )
 
     tools = {tool.name: tool for tool in await server.list_tools()}
     resources = {str(resource.uri) for resource in await server.list_resources()}

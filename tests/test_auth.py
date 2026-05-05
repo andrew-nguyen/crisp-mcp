@@ -6,6 +6,16 @@ from crisp_mcp.config import CrispConfig, MCPAuthConfig
 from crisp_mcp.server import create_server
 
 
+def _configured(**overrides):
+    values = {
+        "token_id": "token-id",
+        "token_key": "token-key",
+        "website_id": "website-id",
+    }
+    values.update(overrides)
+    return CrispConfig(**values)
+
+
 @pytest.mark.asyncio
 async def test_shared_bearer_token_verifier_accepts_exact_token():
     verifier = SharedBearerTokenVerifier(
@@ -34,7 +44,7 @@ async def test_shared_bearer_token_verifier_rejects_wrong_token():
 @pytest.mark.asyncio
 async def test_http_app_requires_bearer_token_when_auth_enabled():
     server = create_server(
-        CrispConfig(
+        _configured(
             mcp_auth=MCPAuthConfig(
                 mode="shared-bearer",
                 bearer_token="test-token",
@@ -56,7 +66,7 @@ async def test_http_app_requires_bearer_token_when_auth_enabled():
 @pytest.mark.asyncio
 async def test_http_app_rejects_wrong_bearer_token_when_auth_enabled():
     server = create_server(
-        CrispConfig(
+        _configured(
             mcp_auth=MCPAuthConfig(
                 mode="shared-bearer",
                 bearer_token="test-token",
@@ -79,7 +89,7 @@ async def test_http_app_rejects_wrong_bearer_token_when_auth_enabled():
 @pytest.mark.asyncio
 async def test_http_app_accepts_valid_bearer_token_before_protocol_handling():
     server = create_server(
-        CrispConfig(
+        _configured(
             mcp_auth=MCPAuthConfig(
                 mode="shared-bearer",
                 bearer_token="test-token",

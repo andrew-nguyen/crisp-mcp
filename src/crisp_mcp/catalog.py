@@ -25,6 +25,22 @@ class EndpointSafety(str, Enum):
 
 
 @dataclass(frozen=True)
+class QueryParameterSpec:
+    type: str
+    minimum: int | None = None
+    maximum: int | None = None
+    default: Any | None = None
+    allowed_values: tuple[Any, ...] | None = None
+    description: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        if self.allowed_values is not None:
+            payload["allowed_values"] = list(self.allowed_values)
+        return payload
+
+
+@dataclass(frozen=True)
 class Endpoint:
     operation_id: str
     summary: str
@@ -2075,6 +2091,21 @@ CATALOG: tuple[Endpoint, ...] = tuple(
     for item in _RAW_ENDPOINTS
 )
 _BY_OPERATION_ID = {endpoint.operation_id: endpoint for endpoint in CATALOG}
+_PER_PAGE_20_TO_50_SPEC = QueryParameterSpec(
+    type="integer",
+    minimum=20,
+    maximum=50,
+    default=20,
+    description="Crisp page size. Omit for the default page size.",
+)
+_QUERY_PARAMETER_SPECS = {
+    "list.conversations": {
+        "per_page": _PER_PAGE_20_TO_50_SPEC,
+    },
+    "list.people.profiles": {
+        "per_page": _PER_PAGE_20_TO_50_SPEC,
+    },
+}
 
 
 def get_operation(operation_id: str) -> Endpoint:
@@ -2103,6 +2134,102 @@ def filter_operations(
     ]
 
 
+def get_query_parameter_specs(endpoint: Endpoint) -> dict[str, dict[str, Any]]:
+    specs = _QUERY_PARAMETER_SPECS.get(endpoint.operation_id, {})
+    return {name: spec.to_dict() for name, spec in specs.items()}
+
+
+def validate_operation_query(
+    endpoint: Endpoint,
+    query: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if query is None:
+        return None
+
+    expected = set(endpoint.query_parameters)
+    specs = _QUERY_PARAMETER_SPECS.get(endpoint.operation_id, {})
+    normalized: dict[str, Any] = {}
+
+    for name, value in query.items():
+        if name not in expected:
+            raise CatalogError(
+                f"Unknown query parameter for {endpoint.operation_id}: {name}"
+            )
+        if value is None:
+            continue
+
+        spec = specs.get(name)
+        if spec is None:
+            normalized[name] = value
+            continue
+
+        normalized[name] = _normalize_query_parameter(
+            endpoint,
+            name,
+            value,
+            spec,
+        )
+
+    return normalized
+
+
+def _normalize_query_parameter(
+    endpoint: Endpoint,
+    name: str,
+    value: Any,
+    spec: QueryParameterSpec,
+) -> Any:
+    if spec.type == "integer":
+        return _normalize_integer_query_parameter(endpoint, name, value, spec)
+    if spec.allowed_values is not None and value not in spec.allowed_values:
+        allowed = ", ".join(str(item) for item in spec.allowed_values)
+        raise CatalogError(
+            f"Operation {endpoint.operation_id} query parameter {name} must be "
+            f"one of: {allowed}; got {value!r}"
+        )
+    return value
+
+
+def _normalize_integer_query_parameter(
+    endpoint: Endpoint,
+    name: str,
+    value: Any,
+    spec: QueryParameterSpec,
+) -> int:
+    if isinstance(value, bool):
+        parsed = None
+    elif isinstance(value, int):
+        parsed = value
+    elif isinstance(value, str) and value.isdigit():
+        parsed = int(value)
+    else:
+        parsed = None
+
+    if parsed is None:
+        raise CatalogError(
+            f"Operation {endpoint.operation_id} query parameter {name} must be "
+            f"an integer; got {value!r}"
+        )
+
+    if spec.minimum is not None and parsed < spec.minimum:
+        raise _query_range_error(endpoint, name, parsed, spec)
+    if spec.maximum is not None and parsed > spec.maximum:
+        raise _query_range_error(endpoint, name, parsed, spec)
+    return parsed
+
+
+def _query_range_error(
+    endpoint: Endpoint,
+    name: str,
+    value: int,
+    spec: QueryParameterSpec,
+) -> CatalogError:
+    return CatalogError(
+        f"Operation {endpoint.operation_id} query parameter {name} must be "
+        f"between {spec.minimum}..{spec.maximum}; got {value}"
+    )
+
+
 def validate_operation_call(
     operation_id: str,
     *,
@@ -2110,9 +2237,27 @@ def validate_operation_call(
     path_params: dict[str, Any] | None,
     tier: str = "website",
 ) -> Endpoint:
+    endpoint = validate_operation_selection(
+        operation_id,
+        expected_safety=expected_safety,
+        tier=tier,
+    )
+
+    interpolate_operation_path(endpoint, path_params or {})
+    return endpoint
+
+
+def validate_operation_selection(
+    operation_id: str,
+    *,
+    expected_safety: EndpointSafety | str,
+    tier: str = "website",
+) -> Endpoint:
     endpoint = get_operation(operation_id)
     if tier not in endpoint.tiers:
-        raise CatalogError(f"Operation {operation_id} is not compatible with tier {tier}")
+        raise CatalogError(
+            f"Operation {operation_id} is not compatible with tier {tier}"
+        )
 
     expected = EndpointSafety(expected_safety)
     if endpoint.safety != expected:
@@ -2121,7 +2266,6 @@ def validate_operation_call(
             f"not {expected.value}"
         )
 
-    interpolate_operation_path(endpoint, path_params or {})
     return endpoint
 
 

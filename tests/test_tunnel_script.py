@@ -197,7 +197,15 @@ def test_help_documents_defaults_and_options():
     assert "--skip-server" in result.stdout
     assert "CRISP_MCP_TRANSPORT" in result.stdout
     assert "CRISP_MCP_AUTH_MODE" in result.stdout
+    assert "  status" not in result.stdout
     assert result.stderr == ""
+
+
+def test_status_is_unknown_command():
+    result = run_script("status")
+
+    assert result.returncode == 1
+    assert "unknown command: status" in result.stderr
 
 
 def test_dry_run_renders_default_config_and_commands(tmp_path):
