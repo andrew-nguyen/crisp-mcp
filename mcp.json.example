@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "crisp": {
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "-m",
+        "crisp_mcp",
+        "--env",
+        "local"
+      ],
+      "env": {
+        "CRISP_ENV": "local"
+      }
+    }
+  }
+}

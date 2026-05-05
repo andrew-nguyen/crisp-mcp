@@ -1,0 +1,228 @@
+# crisp-mcp
+
+FastMCP server for the Crisp REST API using direct HTTP requests to
+`https://api.crisp.chat/v1`.
+
+This project is REST-only, Website Token-only, and single-workspace. It does not
+use `python-crisp-api` / `crisp-api`, does not persist credentials, and does not
+enable destructive operations by default.
+
+## Setup
+
+```bash
+uv sync
+uv run python -m crisp_mcp --version
+```
+
+Run the server over stdio:
+
+```bash
+uv run python -m crisp_mcp
+```
+
+Select a non-local environment:
+
+```bash
+uv run python -m crisp_mcp --env staging
+uv run python -m crisp_mcp --env production
+```
+
+List the MCP surface without credentials:
+
+```bash
+uv run fastmcp list src/crisp_mcp/server.py --json --resources
+```
+
+## Configuration
+
+Credentials can be loaded from environment-specific dotenv files:
+
+```bash
+cp .env.local.example .env.local
+cp .env.staging.example .env.staging
+cp .env.production.example .env.production
+```
+
+Fill each file with the matching Crisp Website Token and workspace:
+
+```dotenv
+CRISP_TOKEN_ID=...
+CRISP_TOKEN_KEY=...
+CRISP_WEBSITE_ID=...
+CRISP_API_BASE_URL=https://api.crisp.chat/v1
+CRISP_TIMEOUT_SECONDS=10
+CRISP_ALLOW_WRITES=false
+CRISP_ALLOW_DESTRUCTIVE=false
+```
+
+By default the server loads `.env.local` if it exists. Set `CRISP_ENV` to
+`local`, `staging`, or `production` to select another file when the server is
+imported directly by FastMCP:
+
+```bash
+CRISP_ENV=staging uv run fastmcp list src/crisp_mcp/server.py --json --resources
+```
+
+`CRISP_ENV_FILE=/absolute/path/to/file` can be used for a one-off explicit
+dotenv path. Real OS environment variables override values from dotenv files.
+The real `.env`, `.env.local`, `.env.staging`, and `.env.production` files are
+ignored by git.
+
+Crisp Website Tokens are generated from the Crisp workspace settings. Use a
+Website Token for this server; Plugin Token and multi-workspace Marketplace
+flows are outside this implementation scope.
+
+## MCP Client Config
+
+An example stdio config is available in `mcp.json.example`.
+
+## Cloudflare Tunnel Testing
+
+For remote Streamable HTTP testing, this repository includes a local
+Cloudflare Tunnel helper for:
+
+```text
+https://crisp-mcp-dev.neatlyhealth.app/mcp
+```
+
+Prerequisites:
+
+- `cloudflared`, `uv`, and `python` available on `PATH`.
+- Cloudflare account access to the `neatlyhealth.app` zone.
+- Local Cloudflare tunnel credentials created with:
+
+```bash
+cloudflared tunnel login
+cp ~/.cloudflared/cert.pem ~/.cloudflared/cert-neatlyhealth-app.pem
+```
+
+The script uses `~/.cloudflared/cert-neatlyhealth-app.pem` by default so developers
+can keep separate Cloudflare origin certificates for different zones or
+accounts. Override it with `CRISP_MCP_ORIGINCERT` when needed:
+
+```bash
+CRISP_MCP_ORIGINCERT=~/.cloudflared/cert-neatlyhealth-app.pem \
+  scripts/crisp-mcp-tunnel.sh setup
+```
+
+Before creating tunnels or DNS routes, the script validates that the selected
+origin certificate belongs to the expected zone, `neatlyhealth.app`. If you know the
+zone ID and want to avoid the zone-name lookup, set `CRISP_MCP_ZONE_ID`.
+
+Preview the generated config and commands without contacting Cloudflare:
+
+```bash
+scripts/crisp-mcp-tunnel.sh dry-run
+scripts/crisp-mcp-tunnel.sh dry-run --origin-service http://127.0.0.1:8123
+```
+
+Create or reuse the named tunnel, route DNS, write
+`.cloudflared/crisp-mcp-dev.yml`, and validate the ingress rules:
+
+```bash
+scripts/crisp-mcp-tunnel.sh setup
+```
+
+Start the local FastMCP Streamable HTTP server on `127.0.0.1:8300` and then
+start the Cloudflare Tunnel:
+
+```bash
+scripts/crisp-mcp-tunnel.sh run
+```
+
+For split-terminal debugging, run either side directly:
+
+```bash
+scripts/crisp-mcp-tunnel.sh server
+scripts/crisp-mcp-tunnel.sh tunnel
+```
+
+The DNS route must be created for exactly `crisp-mcp-dev.neatlyhealth.app`. If
+`cloudflared` reports an appended hostname under another zone, run
+`cloudflared tunnel login` again with access to the `neatlyhealth.app` zone and copy
+the resulting cert to `~/.cloudflared/cert-neatlyhealth-app.pem`.
+
+By default, the tunnel routes `crisp-mcp-dev.neatlyhealth.app` to
+`http://127.0.0.1:8300`. To route to another local service:
+
+```bash
+scripts/crisp-mcp-tunnel.sh setup --origin-service http://127.0.0.1:8123
+scripts/crisp-mcp-tunnel.sh run --origin-service http://127.0.0.1:8123 --skip-server
+```
+
+Use the same `--origin-service` value for `setup` and `run`; the generated
+Cloudflare config controls where tunnel traffic is routed, while `run` waits
+for that origin before starting `cloudflared`.
+
+The generated `.cloudflared/` config is ignored by git. Cloudflare tunnel
+credentials stay under `~/.cloudflared/`; do not commit them.
+
+## Operation Discovery
+
+The local catalog is sourced from the Crisp REST API Reference V1 page updated
+on March 18, 2026:
+
+https://docs.crisp.chat/references/rest-api/v1/
+
+Catalog entries include endpoints whose documented tier list contains
+`website`; user-only and plugin-only endpoints are excluded. The catalog
+currently contains 152 Website Token-compatible operations.
+
+Examples:
+
+```bash
+uv run fastmcp call src/crisp_mcp/server.py crisp_list_operations safety=read --json
+uv run fastmcp call src/crisp_mcp/server.py crisp_get_operation operation_id=get.a.website --json
+```
+
+## Calling Operations
+
+Read-only calls use `crisp_call_read_operation`:
+
+```bash
+uv run fastmcp call src/crisp_mcp/server.py crisp_call_read_operation \
+  --input-json '{"operation_id":"get.a.website"}' \
+  --json
+```
+
+If an operation path needs `{website_id}` and the tool input omits it, the
+server uses `CRISP_WEBSITE_ID` from the selected dotenv file or OS environment.
+
+Routine writes use `crisp_call_write_operation` and require:
+
+```bash
+export CRISP_ALLOW_WRITES="true"
+```
+
+Destructive calls use `crisp_call_destructive_operation` and require both:
+
+```bash
+export CRISP_ALLOW_DESTRUCTIVE="true"
+```
+
+and `"confirm_destructive": true` in the tool input.
+
+Destructive classification includes all `DELETE` operations plus high-impact
+mutations such as purge, unsubscribe, block/remove, key roll, scheduled
+deletion, abort, and dispatch-like actions.
+
+## Developer Commands
+
+```bash
+uv run ruff check .
+uv run pytest
+uv run python -m crisp_mcp --version
+uv run fastmcp list src/crisp_mcp/server.py --json --resources
+```
+
+Live read-only smoke testing requires real Crisp credentials and should only be
+run against the intended workspace.
+
+Without credentials, the live test is skipped:
+
+```bash
+uv run pytest tests/test_live_read_only.py -m live
+```
+
+With credentials exported, the same command performs one `get.a.website`
+read-only request and prints no token values.
